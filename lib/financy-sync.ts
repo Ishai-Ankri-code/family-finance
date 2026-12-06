@@ -128,14 +128,27 @@ const SUB: Record<string, [string, string]> = {
   FEES: ["עמלות בנק", "fixed_luxury"], INTEREST_RATES: ["עמלות בנק", "fixed_luxury"], CHARITY: ["מתנות", "variable_luxury"], FINANCE_OTHER: ["העברה באינטרנט", "variable_luxury"],
   SAVINGS: ["העברה לחשבון חסכון", "savings"], CAPITAL_MARKET: ["השקעות", "savings"],
 };
+function purpose(t: FTx): string {
+  try { return String(JSON.parse(t.description?.additionalInfo ?? "{}").purposeDescription ?? ""); } catch { return ""; }
+}
+// Everything that describes a line: checking rows often carry a generic description ("תשלום מידי") with the payee elsewhere.
+function txText(t: FTx): string {
+  return [t.merchantName, t.description?.description, t.creditorName, t.debtorName, purpose(t)].filter(Boolean).join(" ");
+}
+// Human label for the row: prefer the payee/payer over a generic bank description.
+function label(t: FTx): string {
+  const d = String(t.merchantName ?? t.description?.description ?? "").trim();
+  const who = String(t.creditorName ?? t.debtorName ?? "").trim();
+  return (who && who !== d ? `${d} · ${who}` : d) || purpose(t);
+}
 const norm = (s: string) => String(s ?? "").replace(/&/g, "AND");
 
 export function categorize(t: FTx, ctx: { connectedCardProviders: Set<string> }): { category: string; type: string; skip?: boolean; review?: boolean } {
   const main = norm(t.changedCategory?.main ?? t.category?.main);
   const sub = norm(t.changedCategory?.sub ?? t.category?.sub);
-  const text = `${t.merchantName ?? ""} ${t.description?.description ?? ""}`;
+  const text = txText(t);
   const amount = Math.abs(Number(t.amount?.chargedAmount?.amount ?? 0));
-  if (t.type === "BANK") {
+  if (t.type !== "CARD") { // checking-account lines (Financy type CHECKING)
     // card bill paid from checking: skip when that bank's cards are connected (already counted per purchase)
     if (/כאל|כ\.א\.ל|ישראכרט|מקס איט|לאומי קארד|אמריקן אקספרס|דיינרס/.test(text)) {
       if (/כאל|כ\.א\.ל/.test(text) && ctx.connectedCardProviders.has(t.providerId)) return { category: "", type: "", skip: true };
@@ -167,7 +180,7 @@ export function categorize(t: FTx, ctx: { connectedCardProviders: Set<string> })
 }
 
 function incomeCategory(t: FTx): { category: string; transfer?: boolean; review?: boolean } {
-  const text = `${t.debtorName ?? ""} ${t.description?.description ?? ""} ${t.merchantName ?? ""}`;
+  const text = txText(t);
   const main = norm(t.changedCategory?.main ?? t.category?.main);
   const amount = Number(t.amount?.chargedAmount?.amount ?? 0);
   if (/ביטול העברה|ISHAI ANKRI|מכירה\/|רכישת מט|זיכוי מס|העברה עצמית|בין חשבונות/i.test(text)) return { category: "העברה בין חשבונות", transfer: true };
@@ -213,7 +226,7 @@ export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>, 
       if (!date) return;
       const amount = Number(t.amount?.chargedAmount?.amount ?? 0);
       const owner = ownerByAccount.get(t.accountId) ?? "shared";
-      const description = String(t.merchantName ?? t.description?.description ?? "").trim().slice(0, 120);
+      const description = label(t).slice(0, 120);
       const base = { source: "financy", owner, month: date.slice(0, 7), date, description, account_key: String(t.accountId).slice(-40), external_ref: key.slice(0, 300) };
       const id = `fy-${hash(key)}`;
       if (amount < 0 || (t.type === "CARD" && amount !== 0)) {
