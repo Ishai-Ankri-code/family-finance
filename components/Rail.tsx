@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import SignOut from "./SignOut";
+import SyncButton from "./SyncButton";
 
 const LINKS = [
   { href: "/", label: "דשבורד" },
@@ -52,6 +53,7 @@ export default function Rail({ reviewCount, connections, asOf, person }: {
         ))}
         <div><span>עודכן</span><span><bdi className="n">{asOf.slice(0, 10)} {asOf.slice(11, 16)}</bdi></span></div>
         <div><span>היסטוריה עד אוג׳ 26</span><span>Base44</span></div>
+        <SyncButton />
       </div>
       <div className="conf" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}><span>מחובר/ת: {person === "noa" ? "נועה" : "ישי"} · פרטי ומוגן</span><SignOut /></div>
     </aside>
