@@ -15,9 +15,17 @@ async function token() {
   const r = await fetch(`${API}/oauth/token`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ clientId: process.env.FINANCY_CLIENT_ID, clientSecret: process.env.FINANCY_CLIENT_SECRET, userId: process.env.FINANCY_USER_ID }),
+    body: JSON.stringify({
+      clientId: process.env.FINANCY_CLIENT_ID?.trim(),
+      clientSecret: process.env.FINANCY_CLIENT_SECRET?.trim(),
+      userId: process.env.FINANCY_USER_ID?.trim(),
+    }),
   });
-  if (!r.ok) throw new Error(`Financy auth failed: ${r.status}`);
+  if (!r.ok) {
+    const body = (await r.text()).slice(0, 200); // Financy's error message; never includes our secret
+    const missing = ["FINANCY_CLIENT_ID", "FINANCY_CLIENT_SECRET", "FINANCY_USER_ID"].filter((k) => !process.env[k]?.trim());
+    throw new Error(`Financy auth failed: ${r.status} ${body}${missing.length ? ` (missing: ${missing.join(", ")})` : ""}`);
+  }
   return (await r.json()).accessToken as string;
 }
 
