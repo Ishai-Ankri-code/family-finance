@@ -9,6 +9,7 @@ const LINKS = [
   { href: "/cashflow", label: "הכנסות מול הוצאות" },
   { href: "/business", label: "העסק של נועה" },
   { href: "/review", label: "לבדיקה" },
+  { href: "/account", label: "החשבון שלי" },
 ];
 
 const PROVIDER: Record<string, string> = { hapoalim: "בנק הפועלים", "one-zero": "וואן זירו", mizrahi: "מזרחי טפחות" };
