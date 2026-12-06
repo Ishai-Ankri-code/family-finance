@@ -200,7 +200,19 @@ function incomeCategoryBase(t: FTx, text: string, main: string): string {
   return "שונות";
 }
 
-export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>, connectedCardProviders: Set<string>) {
+export type Rule = { pattern: string; category: string; type: string };
+const ruleKey = (s: string) => s.split(" | ")[0].split(";")[0].trim().toLowerCase().replace(/\s+/g, " ");
+const PROTECTED = new Set(["שכר דירה", "משכנתא", "השקעות", "חיוב כרטיס לא מחובר"]);
+// Merchant -> category learned from the household's own Base44 history (table merchant_rules).
+export function applyRules(desc: string, rules: Rule[]): Rule | undefined {
+  const k = ruleKey(desc);
+  if (!k) return;
+  const exact = rules.find((r) => r.pattern.trim() === k.slice(0, 24).trim());
+  if (exact) return exact;
+  return rules.filter((r) => r.pattern.trim().length >= 6 && k.startsWith(r.pattern.trim())).sort((a, b) => b.pattern.length - a.pattern.length)[0];
+}
+
+export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>, connectedCardProviders: Set<string>, rules: Rule[] = []) {
   // The same bank line can arrive through two Financy connections with different ids.
   // Collapse rows that share account/date/amount/description, keeping as many as the busiest single connection reported.
   const groups = new Map<string, FTx[]>();
@@ -233,6 +245,11 @@ export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>, 
         if (date < EXPENSES_FROM) return;
         const c = categorize(t, { connectedCardProviders });
         if (c.skip) return;
+        if (!c.review && !PROTECTED.has(c.category)) {
+          const r = applyRules(String(t.merchantName ?? t.description?.description ?? ""), rules);
+          if (r) { c.category = r.category; c.type = r.type; }
+          else if (c.category === "אחר" && /פז |yellow|דלק|סונול|דור אלון|ten /i.test(txText(t))) { c.category = "דלק"; c.type = "fixed_luxury"; }
+        }
         out.push({ id, ...base, kind: "expense", category: c.category, type: c.type, amount: -amount, is_transfer: false,
           flags: c.review ? ["needs_review"] : [], review_status: c.review ? "open" : null });
       } else if (amount > 0) {
@@ -273,7 +290,9 @@ export async function runSync() {
     const ownerByAccount = new Map<string, Owner>(accounts.map((a) => [a.id, ownerOf(a)]));
     const connectedCardProviders = new Set<string>(accounts.filter((a) => a.accountType === "CARD" && a.status !== "blocked").map((a) => a.providerId));
     const txs = await pageAll("transactions", { dateFrom: EXPENSES_FROM < INCOME_FROM ? EXPENSES_FROM : INCOME_FROM, dateTo: new Date().toISOString().slice(0, 10) }, tok);
-    const rows = mapTransactions(txs, ownerByAccount, connectedCardProviders);
+    const rq = await sb.from("merchant_rules").select("pattern,category,type");
+    if (rq.error) throw new Error(`merchant_rules: ${errText(rq.error)}`);
+    const rows = mapTransactions(txs, ownerByAccount, connectedCardProviders, rq.data as Rule[]);
     // upsert; keep any category a person changed by hand (manual rows are never overwritten)
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await sb.from("transactions").upsert(rows.slice(i, i + 500), { onConflict: "id", ignoreDuplicates: true });
