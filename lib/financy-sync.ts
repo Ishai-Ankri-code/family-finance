@@ -176,10 +176,10 @@ export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>) 
       const c = categorize(t);
       if (c.skip || /TRANSFER_BETWEEN|INTERNAL/.test(classification)) continue;
       out.push({ id: `fy-${key}`.slice(0, 200), source: "financy", owner, kind: "expense", month: date.slice(0, 7), date, category: c.category, type: c.type,
-        amount: -amount, description, account_key: String(t.accountId).slice(-40), external_ref: key });
+        amount: -amount, description, is_transfer: false, account_key: String(t.accountId).slice(-40), external_ref: key });
     } else if (amount > 0) {
       if (date < INCOME_FROM) continue;
-      out.push({ id: `fy-${key}`.slice(0, 200), source: "financy", owner, kind: "income", month: date.slice(0, 7), date, category: incomeCategory(t),
+      out.push({ id: `fy-${key}`.slice(0, 200), source: "financy", owner, kind: "income", month: date.slice(0, 7), date, category: incomeCategory(t), type: null,
         amount, description, is_transfer: /TRANSFER/.test(classification), account_key: String(t.accountId).slice(-40), external_ref: key });
     }
   }
