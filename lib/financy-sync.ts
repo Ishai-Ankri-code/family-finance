@@ -51,8 +51,10 @@ async function pageAll(path: string, params: Record<string, string>, tok: string
 
 // ---------- accounts ----------
 const BANK: Record<string, string> = { hapoalim: "בנק הפועלים", "one-zero": "וואן זירו", mizrahi: "מזרחי טפחות", leumi: "בנק לאומי", max: "מקס", cal: "כאל", isracard: "ישראכרט" };
+let OWNER_BY_NUMBER = new Map<string, Owner>();
 const ownerOf = (a: FAccount): Owner => {
   const name = String(a.ownerInfo?.fullName ?? "");
+  if (!name && OWNER_BY_NUMBER.has(a.accountNumber)) return OWNER_BY_NUMBER.get(a.accountNumber)!;
   if (name.includes(",")) return "shared";
   if (name.includes("נועה")) return "noa";
   return "ishai";
@@ -65,7 +67,16 @@ function balanceOf(a: FAccount): number {
   return Number(v?.balanceAmount?.amount ?? 0);
 }
 
+function learnOwners(accounts: FAccount[]) {
+  OWNER_BY_NUMBER = new Map();
+  for (const a of accounts) {
+    const name = String(a.ownerInfo?.fullName ?? "");
+    if (name) OWNER_BY_NUMBER.set(a.accountNumber, name.includes(",") ? "shared" : name.includes("נועה") ? "noa" : "ishai");
+  }
+}
+
 export function mapAccounts(accounts: FAccount[], fxUSD: number) {
+  learnOwners(accounts);
   const rows: any[] = [];
   const loans = accounts.filter((a) => a.accountType === "LOAN" && a.loanType === "MORTGAGE");
   // mortgage tracks: parents carry the totals; children repeat them
@@ -119,10 +130,23 @@ const SUB: Record<string, [string, string]> = {
 };
 const norm = (s: string) => String(s ?? "").replace(/&/g, "AND");
 
-export function categorize(t: FTx): { category: string; type: string; skip?: boolean } {
+export function categorize(t: FTx, ctx: { connectedCardProviders: Set<string> }): { category: string; type: string; skip?: boolean; review?: boolean } {
   const main = norm(t.changedCategory?.main ?? t.category?.main);
   const sub = norm(t.changedCategory?.sub ?? t.category?.sub);
   const text = `${t.merchantName ?? ""} ${t.description?.description ?? ""}`;
+  const amount = Math.abs(Number(t.amount?.chargedAmount?.amount ?? 0));
+  if (t.type === "BANK") {
+    // card bill paid from checking: skip when that bank's cards are connected (already counted per purchase)
+    if (/כאל|כ\.א\.ל|ישראכרט|מקס איט|לאומי קארד|אמריקן אקספרס|דיינרס/.test(text)) {
+      if (/כאל|כ\.א\.ל/.test(text) && ctx.connectedCardProviders.has(t.providerId)) return { category: "", type: "", skip: true };
+      return { category: "חיוב כרטיס לא מחובר", type: "variable_luxury", review: true };
+    }
+    if (/ISHAI ANKRI|לישי אנקרי|לחי ישי|העברה עצמית|בין חשבונות/i.test(text)) return { category: "", type: "", skip: true };
+    if (/קניה\/|קנייה|ני"?ע-?קניה|רכישת מט/.test(text)) return { category: "השקעות", type: "savings" };
+    if (/העב' לאחר-נייד/.test(text) && amount >= 9000 && amount <= 12000) return { category: "שכר דירה", type: "fixed_essential" };
+    if (/משכנתא/.test(text)) return { category: "משכנתא", type: "fixed_essential" };
+    if (/העברה|העב'/.test(text) && amount >= 20000) return { category: "העברה באינטרנט", type: "variable_luxury", review: true };
+  }
   if (sub === "CREDIT_CARD_EXPENSES" || sub === "LOANS") return { category: "", type: "", skip: true }; // card bill / loan already counted elsewhere
   if (sub === "UTILITIES") return /ארנונה|עירי|מועצה/.test(text) ? { category: "ארנונה", type: "fixed_essential" } : /מים|מי /.test(text) ? { category: "מים", type: "fixed_essential" } : { category: "חשמל", type: "fixed_essential" };
   if (sub === "INSURANCE_AND_FEES") {
@@ -142,9 +166,17 @@ export function categorize(t: FTx): { category: string; type: string; skip?: boo
   return { category: "אחר", type: "variable_luxury" };
 }
 
-function incomeCategory(t: FTx): string {
+function incomeCategory(t: FTx): { category: string; transfer?: boolean; review?: boolean } {
   const text = `${t.debtorName ?? ""} ${t.description?.description ?? ""} ${t.merchantName ?? ""}`;
   const main = norm(t.changedCategory?.main ?? t.category?.main);
+  const amount = Number(t.amount?.chargedAmount?.amount ?? 0);
+  if (/ביטול העברה|ISHAI ANKRI|מכירה\/|רכישת מט|זיכוי מס|העברה עצמית|בין חשבונות/i.test(text)) return { category: "העברה בין חשבונות", transfer: true };
+  if (/משכורת/.test(text)) return { category: "משכורת ראשית" };
+  if (/העברה/.test(text) && amount >= 20000) return { category: "העברה נכנסת", review: true };
+  return { category: incomeCategoryBase(t, text, main) };
+}
+
+function incomeCategoryBase(t: FTx, text: string, main: string): string {
   if (/מילואים|מת"?ש|תגמול/.test(text)) return "מילואים";
   if (/ביטוח לאומי|בטוח לאומי|ב\. לאומי/.test(text)) return "ביטוח לאומי";
   if (main === "SALARY") return "משכורת ראשית";
@@ -155,35 +187,56 @@ function incomeCategory(t: FTx): string {
   return "שונות";
 }
 
-export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>) {
-  const seen = new Set<string>();
-  const out: any[] = [];
+export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>, connectedCardProviders: Set<string>) {
+  // The same bank line can arrive through two Financy connections with different ids.
+  // Collapse rows that share account/date/amount/description, keeping as many as the busiest single connection reported.
+  const groups = new Map<string, FTx[]>();
   for (const t of txs) {
     if (t.isDuplicate) continue;
-    let ref = String(t.id);
-    try { ref = JSON.parse(t.details ?? "{}").referenceId || ref; } catch { /* keep id */ }
-    const key = `${t.accountId}|${ref}`;
-    if (seen.has(key)) continue; // same transaction reported by two Financy connections
-    seen.add(key);
+    let ref = "";
+    try { ref = JSON.parse(t.details ?? "{}").referenceId || ""; } catch { /* none */ }
     const date = (t.date?.transactionDate ?? t.date?.bookingDate ?? t.date?.valueDate ?? "").slice(0, 10);
-    if (!date) continue;
-    const amount = Number(t.amount?.chargedAmount?.amount ?? 0);
-    const owner = ownerByAccount.get(t.accountId) ?? "shared";
-    const description = String(t.merchantName ?? t.description?.description ?? "").slice(0, 120);
-    const classification = t.changedClassification?.type ?? t.classification?.type ?? "";
-    if (amount < 0 || t.type === "CARD") {
-      if (date < EXPENSES_FROM) continue;
-      const c = categorize(t);
-      if (c.skip || /TRANSFER_BETWEEN|INTERNAL/.test(classification)) continue;
-      out.push({ id: `fy-${key}`.slice(0, 200), source: "financy", owner, kind: "expense", month: date.slice(0, 7), date, category: c.category, type: c.type,
-        amount: -amount, description, is_transfer: false, account_key: String(t.accountId).slice(-40), external_ref: key });
-    } else if (amount > 0) {
-      if (date < INCOME_FROM) continue;
-      out.push({ id: `fy-${key}`.slice(0, 200), source: "financy", owner, kind: "income", month: date.slice(0, 7), date, category: incomeCategory(t), type: null,
-        amount, description, is_transfer: /TRANSFER/.test(classification), account_key: String(t.accountId).slice(-40), external_ref: key });
-    }
+    const amt = Number(t.amount?.chargedAmount?.amount ?? 0).toFixed(2);
+    const desc = String(t.merchantName ?? t.description?.description ?? "").trim();
+    const gk = ref ? `${t.accountId}|ref:${ref}` : `${t.accountId}|${date}|${amt}|${desc}`;
+    if (!groups.has(gk)) groups.set(gk, []);
+    groups.get(gk)!.push(t);
+  }
+  const out: any[] = [];
+  for (const [gk, list] of groups) {
+    const perConn = new Map<string, FTx[]>();
+    for (const t of list) { const c = String(t.connectionId); if (!perConn.has(c)) perConn.set(c, []); perConn.get(c)!.push(t); }
+    const keep = [...perConn.values()].sort((a, b) => b.length - a.length)[0];
+    keep.forEach((t, i) => {
+      const key = `${gk}|${i}`;
+      const date = (t.date?.transactionDate ?? t.date?.bookingDate ?? t.date?.valueDate ?? "").slice(0, 10);
+      if (!date) return;
+      const amount = Number(t.amount?.chargedAmount?.amount ?? 0);
+      const owner = ownerByAccount.get(t.accountId) ?? "shared";
+      const description = String(t.merchantName ?? t.description?.description ?? "").trim().slice(0, 120);
+      const base = { source: "financy", owner, month: date.slice(0, 7), date, description, account_key: String(t.accountId).slice(-40), external_ref: key.slice(0, 300) };
+      const id = `fy-${hash(key)}`;
+      if (amount < 0 || (t.type === "CARD" && amount !== 0)) {
+        if (date < EXPENSES_FROM) return;
+        const c = categorize(t, { connectedCardProviders });
+        if (c.skip) return;
+        out.push({ id, ...base, kind: "expense", category: c.category, type: c.type, amount: -amount, is_transfer: false,
+          flags: c.review ? ["needs_review"] : [], review_status: c.review ? "open" : null });
+      } else if (amount > 0) {
+        if (date < INCOME_FROM) return;
+        const c = incomeCategory(t);
+        out.push({ id, ...base, kind: "income", category: c.category, type: null, amount, is_transfer: !!c.transfer,
+          flags: c.review ? ["needs_review"] : [], review_status: c.review ? "open" : null });
+      }
+    });
   }
   return out;
+}
+
+function hash(s: string) {
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < s.length; i++) { h1 = Math.imul(h1 ^ s.charCodeAt(i), 16777619); h2 = Math.imul(h2 + s.charCodeAt(i), 2246822519); }
+  return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
 }
 
 export async function runSync() {
@@ -205,8 +258,9 @@ export async function runSync() {
     }
 
     const ownerByAccount = new Map<string, Owner>(accounts.map((a) => [a.id, ownerOf(a)]));
+    const connectedCardProviders = new Set<string>(accounts.filter((a) => a.accountType === "CARD" && a.status !== "blocked").map((a) => a.providerId));
     const txs = await pageAll("transactions", { dateFrom: EXPENSES_FROM < INCOME_FROM ? EXPENSES_FROM : INCOME_FROM, dateTo: new Date().toISOString().slice(0, 10) }, tok);
-    const rows = mapTransactions(txs, ownerByAccount);
+    const rows = mapTransactions(txs, ownerByAccount, connectedCardProviders);
     // upsert; keep any category a person changed by hand (manual rows are never overwritten)
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await sb.from("transactions").upsert(rows.slice(i, i + 500), { onConflict: "id", ignoreDuplicates: true });
