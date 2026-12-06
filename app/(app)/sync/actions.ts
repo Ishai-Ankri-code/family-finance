@@ -1,7 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { getFinance } from "@/lib/finance";
-import { runSync } from "@/lib/financy-sync";
+import { runSync, errText } from "@/lib/financy-sync";
 
 // Manual "sync now" — only for signed-in household members.
 export async function syncNow(): Promise<{ ok: boolean; text: string }> {
@@ -12,6 +12,6 @@ export async function syncNow(): Promise<{ ok: boolean; text: string }> {
     revalidatePath("/", "layout");
     return { ok: true, text: `עודכנו ${r.accounts} חשבונות ו-${r.transactions} תנועות` };
   } catch (e) {
-    return { ok: false, text: `הסנכרון נכשל: ${String(e).slice(0, 160)}` };
+    return { ok: false, text: `הסנכרון נכשל: ${errText(e).slice(0, 300)}` };
   }
 }

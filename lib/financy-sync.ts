@@ -11,6 +11,11 @@ type Owner = "ishai" | "noa" | "shared";
 type FAccount = Record<string, any>;
 type FTx = Record<string, any>;
 
+export function errText(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  try { return JSON.stringify(e); } catch { return String(e); }
+}
+
 async function token() {
   const r = await fetch(`${API}/oauth/token`, {
     method: "POST",
@@ -184,6 +189,7 @@ export function mapTransactions(txs: FTx[], ownerByAccount: Map<string, Owner>) 
 export async function runSync() {
   const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SECRET_KEY!, { auth: { persistSession: false } });
   const run = await sb.from("sync_runs").insert({ status: "running" }).select("id").single();
+  if (run.error) throw new Error(`sync_runs insert: ${errText(run.error)}`);
   try {
     const tok = await token();
     const fxUSD = 3.29; // refined from securities quotes below when available
@@ -191,8 +197,12 @@ export async function runSync() {
     const quoted = accounts.flatMap((a) => a.securityPositions ?? []).map((p: any) => Number(p.financialInstrument?.exchangeRates?.exchangeRate)).find((x: number) => x > 0);
     const fx = quoted || fxUSD;
     const live = mapAccounts(accounts, fx).map((r) => ({ ...r, updated_at: new Date().toISOString() }));
-    await sb.from("live_accounts").delete().neq("key", "");
-    if (live.length) await sb.from("live_accounts").insert(live);
+    const del = await sb.from("live_accounts").delete().neq("key", "");
+    if (del.error) throw new Error(`live_accounts delete: ${errText(del.error)}`);
+    if (live.length) {
+      const ins = await sb.from("live_accounts").insert(live);
+      if (ins.error) throw new Error(`live_accounts insert: ${errText(ins.error)}`);
+    }
 
     const ownerByAccount = new Map<string, Owner>(accounts.map((a) => [a.id, ownerOf(a)]));
     const txs = await pageAll("transactions", { dateFrom: EXPENSES_FROM < INCOME_FROM ? EXPENSES_FROM : INCOME_FROM, dateTo: new Date().toISOString().slice(0, 10) }, tok);
@@ -200,14 +210,14 @@ export async function runSync() {
     // upsert; keep any category a person changed by hand (manual rows are never overwritten)
     for (let i = 0; i < rows.length; i += 500) {
       const { error } = await sb.from("transactions").upsert(rows.slice(i, i + 500), { onConflict: "id", ignoreDuplicates: true });
-      if (error) throw error;
+      if (error) throw new Error(`transactions upsert: ${errText(error)}`);
     }
     const statusRes = await fetch(`${API}/v2/data/connections`, { headers: { Authorization: `Bearer ${tok}` } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     const connections = (statusRes?.items ?? []).map((c: any) => ({ provider: c.providerId, status: c.status, fresh: c.dataThrough ?? c.fetchedUntil ?? null }));
     await sb.from("sync_runs").update({ status: "ok", finished_at: new Date().toISOString(), inserted: rows.length, detail: { connections, fx: { USD: fx }, accounts: live.length } }).eq("id", run.data?.id);
     return { accounts: live.length, transactions: rows.length };
   } catch (e) {
-    await sb.from("sync_runs").update({ status: "error", finished_at: new Date().toISOString(), detail: { error: String(e) } }).eq("id", run.data?.id);
-    throw e;
+    await sb.from("sync_runs").update({ status: "error", finished_at: new Date().toISOString(), detail: { error: errText(e) } }).eq("id", run.data?.id);
+    throw new Error(errText(e));
   }
 }
