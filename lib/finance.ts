@@ -54,6 +54,16 @@ async function all<T>(q: PromiseLike<{ data: T[] | null; error: unknown }>): Pro
   return data ?? [];
 }
 
+// PostgREST caps every response at 1000 rows, so page through large tables.
+async function allPages<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> {
+  const size = 1000, out: T[] = [];
+  for (let from = 0; ; from += size) {
+    const rows = await all(page(from, from + size - 1));
+    out.push(...rows);
+    if (rows.length < size) return out;
+  }
+}
+
 // One load per request, shared by layout and page.
 export const getFinance = cache(async () => {
   const sb = await supabaseServer();
@@ -64,8 +74,8 @@ export const getFinance = cache(async () => {
   if (!mine) return null;
 
   const [tx, be, bs, hold, ass, gl, live, runs] = await Promise.all([
-    all<Record<string, unknown>>(sb.from("transactions").select("*").or("review_status.is.null,review_status.neq.remove").range(0, 20000)),
-    all<Record<string, unknown>>(sb.from("business_entries").select("*").range(0, 20000)),
+    allPages<Record<string, unknown>>((a, b) => sb.from("transactions").select("*").or("review_status.is.null,review_status.neq.remove").order("id").range(a, b)),
+    allPages<Record<string, unknown>>((a, b) => sb.from("business_entries").select("*").order("id").range(a, b)),
     all<Record<string, unknown>>(sb.from("business_stats").select("*")),
     all<Record<string, unknown>>(sb.from("holdings").select("*")),
     all<Record<string, unknown>>(sb.from("assets").select("*")),
