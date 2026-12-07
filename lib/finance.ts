@@ -20,7 +20,7 @@ export interface Expense {
   id: string; owner: Owner; month: string; date: string | null; category: string;
   type: ExpenseType; amount: number; description: string | null; source: string; flags: string[]; review_status: string | null;
 }
-export interface Income { id: string; owner: Owner; month: string; category: string; amount: number; is_transfer: boolean }
+export interface Income { id: string; owner: Owner; month: string; date: string | null; category: string; amount: number; is_transfer: boolean; description: string | null; source: string }
 export interface MonthRow {
   month: string;
   income: Record<Owner, number>;
@@ -99,7 +99,8 @@ function build(
     review_status: (t.review_status as string) ?? null,
   }));
   const income: Income[] = tx.filter((t) => t.kind === "income" && !t.is_transfer).map((t) => ({
-    id: t.id as string, owner: t.owner as Owner, month: t.month as string, category: t.category as string, amount: num(t.amount), is_transfer: false,
+    id: t.id as string, owner: t.owner as Owner, month: t.month as string, date: (t.date as string) ?? null, category: t.category as string, amount: num(t.amount), is_transfer: false,
+    description: (t.description as string) ?? null, source: t.source as string,
   }));
   const business = be.filter((b) => b.kind !== "tax").map((b) => ({ month: b.month as string, kind: b.kind as "income" | "expense", category: b.category as string, amount: num(b.amount) }));
   const businessTax = be.filter((b) => b.kind === "tax").map((b) => ({ month: b.month as string, category: b.category as string, amount: num(b.amount) }));

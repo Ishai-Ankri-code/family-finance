@@ -55,7 +55,14 @@ export default function Dashboard(props: {
       .map(([name, value]) => ({ name, value, goal: catView === "expense" ? props.goals.find((g) => g.category === name)?.monthly : undefined }))
       .sort((a, b) => b.value - a.value);
   }, [cur, catView, props.goals]);
-  const catMax = Math.max(1, ...cats.map((c) => Math.max(c.value, c.goal ?? 0)));
+  // goals panel always shows expenses: categories with a goal first, then the biggest others
+  const goalCats = useMemo(() => {
+    if (!cur) return [];
+    return Object.entries(cur.expenseByCat)
+      .map(([name, value]) => ({ name, value, goal: props.goals.find((g) => g.category === name)?.monthly }))
+      .sort((a, b) => Number(b.goal !== undefined) - Number(a.goal !== undefined) || b.value - a.value);
+  }, [cur, props.goals]);
+  const catMax = Math.max(1, ...goalCats.map((c) => Math.max(c.value, c.goal ?? 0)));
 
   const accounts = props.accounts.filter((a) => owner === "all" || a.owner === owner);
   const checking = accounts.filter((a) => a.kind === "checking");
@@ -127,6 +134,24 @@ export default function Dashboard(props: {
             <span style={{ color: "var(--ink-3)" }}>לחיצה על חודש בוחרת אותו</span>
           </div>
           <CashflowChart data={chart} selected={month} onSelect={(m) => props.covered.includes(m) && setMonth(m)} />
+          <div className="cta-row">
+            <Link className="cta" href={`/transactions?m=${month}&kind=${catView}&owner=${owner}`}>
+              התנועות של {catView === "expense" ? "הוצאות" : "הכנסות"} · {monthLabel(month)} <span aria-hidden>←</span>
+            </Link>
+          </div>
+          <div className="brk">
+            <div className="sec-h">
+              <div>
+                <h3>פילוח לפי קטגוריה</h3>
+                <p className="sub" style={{ margin: 0 }}>{monthLabel(month)}</p>
+              </div>
+              <div className="seg" role="group" aria-label="סוג">
+                <button aria-pressed={catView === "expense"} onClick={() => setCatView("expense")}>הוצאות</button>
+                <button aria-pressed={catView === "income"} onClick={() => setCatView("income")}>הכנסות</button>
+              </div>
+            </div>
+            <Breakdown items={cats.map((c) => ({ name: c.name, value: c.value }))} />
+          </div>
         </section>
 
         <section className="p s4">
@@ -147,15 +172,11 @@ export default function Dashboard(props: {
 
         <section className="p s7">
           <div className="sec-h">
-            <h3>פילוח לפי קטגוריה · {monthLabel(month)}</h3>
-            <div className="seg" role="group">
-              <button aria-pressed={catView === "expense"} onClick={() => setCatView("expense")}>הוצאות</button>
-              <button aria-pressed={catView === "income"} onClick={() => setCatView("income")}>הכנסות</button>
-            </div>
+            <h3>הוצאות מול יעדים · {monthLabel(month)}</h3>
           </div>
-          {catView === "expense" && <div className="legend"><span>פס = בפועל</span><span style={{ ["--c" as string]: "var(--navy)" }}>קו = יעד חודשי</span></div>}
+          <div className="legend"><span>פס = בפועל</span><span style={{ ["--c" as string]: "var(--navy)" }}>קו = יעד חודשי</span></div>
           <div className="rows">
-            {cats.slice(0, 12).map((c) => {
+            {goalCats.slice(0, 12).map((c) => {
               const over = c.goal !== undefined && c.value > c.goal;
               return (
                 <div className="row" key={c.name}>
@@ -168,7 +189,7 @@ export default function Dashboard(props: {
                 </div>
               );
             })}
-            {cats.length === 0 && <p className="foot">אין נתונים לחודש הזה.</p>}
+            {goalCats.length === 0 && <p className="foot">אין נתונים לחודש הזה.</p>}
           </div>
           <Link href="/cashflow" className="foot">כל הקטגוריות לאורך השנה ←</Link>
         </section>
@@ -194,6 +215,48 @@ export default function Dashboard(props: {
         </section>
       </div>
     </>
+  );
+}
+
+const PALETTE = ["#2F6FED", "#173B57", "#3E9C9A", "#D69A3A", "#8467D7", "#C2604F"];
+const REST = "#8A949E";
+
+// Donut + ranked list for one month's categories (top six, the rest grouped as "אחר").
+function Breakdown({ items }: { items: { name: string; value: number }[] }) {
+  const pos = items.filter((i) => i.value > 0);
+  const top = pos.slice(0, 6).map((i, k) => ({ ...i, color: PALETTE[k] }));
+  const restVal = pos.slice(6).reduce((s, i) => s + i.value, 0);
+  const segs = restVal > 0 ? [...top, { name: "שאר הקטגוריות", value: restVal, color: REST }] : top;
+  const total = segs.reduce((s, i) => s + i.value, 0);
+  if (!total) return <p className="foot">אין נתונים לחודש הזה.</p>;
+  const R = 70, C = 2 * Math.PI * R, gap = segs.length > 1 ? 2 : 0;
+  let acc = 0;
+  return (
+    <div className="donut-wrap">
+      <svg viewBox="0 0 180 180" className="donut" role="img" aria-label={`סה״כ ${ils(total)}`}>
+        <g transform="rotate(-90 90 90)">
+          {segs.map((sg) => {
+            const len = (sg.value / total) * C;
+            const el = <circle key={sg.name} cx="90" cy="90" r={R} fill="none" stroke={sg.color} strokeWidth="22"
+              strokeDasharray={`${Math.max(0, len - gap)} ${C}`} strokeDashoffset={-acc}><title>{`${sg.name}: ${ils(sg.value)}`}</title></circle>;
+            acc += len;
+            return el;
+          })}
+        </g>
+        <text x="90" y="82" textAnchor="middle" className="d-l">סה״כ</text>
+        <text x="90" y="104" textAnchor="middle" className="d-v">{ils(total)}</text>
+      </svg>
+      <div className="d-rows">
+        {segs.map((sg) => (
+          <div className="d-row" key={sg.name}>
+            <span className="d-nm"><i style={{ background: sg.color }} />{sg.name}</span>
+            <span className="d-tr"><b style={{ width: `${(sg.value / segs[0].value) * 100}%`, background: sg.color }} /></span>
+            <span className="d-pc"><bdi className="n">{Math.round((sg.value / total) * 100)}%</bdi></span>
+            <span className="d-v2"><bdi className="n">{ils(sg.value)}</bdi></span>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
